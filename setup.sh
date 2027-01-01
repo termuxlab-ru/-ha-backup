@@ -1,6 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 umask 077
+if [[ "${HA_BACKUP_UNSAFE_LAB_ONLY:-}" != 1 ]]; then
+  echo "Blocked: SFTP filesystem isolation is not implemented. Dedicated disposable lab only." >&2
+  exit 2
+fi
 : "${PREFIX:?Run in Termux}"
 [[ $# == 2 ]] || { echo "Usage: bash setup.sh LAN_IPV4 PUBLIC_KEY_FILE"; exit 2; }
 ip=$1
