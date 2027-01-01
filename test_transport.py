@@ -28,7 +28,7 @@ class TransportTests(unittest.TestCase):
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         if not Path(sshd).exists():
             self.skipTest("sshd is not installed")
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir=Path.home())
         self.addCleanup(tmp.cleanup)
         base = self.base = Path(tmp.name)
         (base / "storage").mkdir()
@@ -39,6 +39,7 @@ class TransportTests(unittest.TestCase):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
                             "-f", str(base / name)], check=True)
         (base / "authorized_keys").write_text("restrict " + (base / "key.pub").read_text())
+        (base / "authorized_keys").chmod(0o600)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -48,12 +49,12 @@ class TransportTests(unittest.TestCase):
         (base / "hosts").write_text(f"[127.0.0.1]:{self.port} " +
                                     (base / "host_key.pub").read_text())
         proc = subprocess.Popen([sshd, "-D", "-e", "-f", str(base / "sshd_config")],
-                                stderr=subprocess.PIPE, text=True)
+                                stderr=None, text=True)
         self.addCleanup(proc.communicate, timeout=10)
         self.addCleanup(proc.terminate)
         for _ in range(100):
             if proc.poll() is not None:
-                self.fail(proc.stderr.read())
+                self.fail("sshd exited during startup")
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=.2):
                     break
