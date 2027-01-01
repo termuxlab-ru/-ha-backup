@@ -13,6 +13,19 @@ import storage
 from storage import Packet, Store, Upload, string, u32
 
 
+def hardlink(source, target):
+    import errno
+    if not hasattr(os, "link"):
+        return False
+    try:
+        os.link(source, target)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+        return False
+    return True
+
+
 def block(data=b"payload", offset=0):
     return Packet(offset.to_bytes(8, "big") + string(data))
 
@@ -55,9 +68,14 @@ class StorageTests(unittest.TestCase):
         outside = self.base / "private"
         outside.write_bytes(b"secret")
         (self.root / "link.tar").symlink_to(outside)
-        os.link(outside, self.root / "hard.tar")
+        names = [b"link.tar"]
+        if hardlink(outside, self.root / "hard.tar"):
+            names.append(b"hard.tar")
+        else:
+            with self.assertRaises(PermissionError):
+                storage.regular(os.stat_result((0o100600, 1, 1, 2, 0, 0, 6, 0, 0, 0)))
         self.assertEqual(self.store.listing(), [])
-        for name in (b"link.tar", b"hard.tar"):
+        for name in names:
             with self.assertRaises(PermissionError):
                 self.store.request(3, Packet(string(name) + u32(1)))
             with self.assertRaises(FileExistsError):
@@ -163,7 +181,9 @@ class StorageTests(unittest.TestCase):
 
     def test_recover_after_link_before_cleanup(self):
         (self.root / ".incoming").write_bytes(b"12345")
-        os.link(self.root / ".incoming", self.root / "x.tar")
+        if not hardlink(self.root / ".incoming", self.root / "x.tar"):
+            # Same quota boundary after a fully committed rename.
+            (self.root / ".incoming").rename(self.root / "x.tar")
         with patch.object(storage, "QUOTA", 7):
             upload = Upload(self.store, b"y.tar")
             with self.assertRaises(PermissionError):

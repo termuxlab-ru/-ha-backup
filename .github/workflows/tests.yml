@@ -16,6 +16,12 @@ jobs:
       - run: python -c "import asyncssh"
       - run: python -m unittest -v
       - run: bash android-check.sh
+      - name: Test without os.link
+        run: |
+          lab=$(mktemp -d)
+          cp android-check.sh storage.py check_backups.py test_*.py "$lab/"
+          sed -i '/^import sys$/a if hasattr(os, "link"): del os.link' "$lab/storage.py"
+          bash "$lab/android-check.sh"
   ha-client:
     runs-on: ubuntu-latest
     timeout-minutes: 12

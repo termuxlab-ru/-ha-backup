@@ -102,7 +102,10 @@ class Store:
             return
         try:
             cleanup(self.fd)
-        finally:
+        except Exception:
+            os.close(self.fd)
+            raise
+        else:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
 
     def stat(self, name):
@@ -159,6 +162,7 @@ class Store:
             if op == 13:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 try:
+                    cleanup(self.fd)
                     with self.reader(name) as stream:
                         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         os.unlink(name, dir_fd=self.fd)
@@ -234,8 +238,47 @@ class Store:
         os.close(self.fd)
 
 
+def absent(fd, name):
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def publish(fd, source, target):
+    # All mutations are serialized by the directory lock. This directory
+    # must be private to the service, including during crash recovery.
+    if not absent(fd, target):
+        raise FileExistsError(target)
+    os.rename(source, target, src_dir_fd=fd, dst_dir_fd=fd)
+
+
+def recover_pair(fd):
+    """Undo an interrupted first rename only if the staged inode matches."""
+    if absent(fd, ".pair"):
+        return
+    if not absent(fd, ".metadata") and absent(fd, ".ready"):
+        handle = os.open(".pair", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(handle, "rb") as journal:
+            regular(os.fstat(handle))
+            record = json.loads(journal.read(4096))
+        name = filename(record["name"].encode())
+        if not name.endswith(b".tar"):
+            raise ValueError("Invalid publication record")
+        if not absent(fd, name):
+            st = regular(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            if (st.st_dev, st.st_ino) != (record["dev"], record["ino"]):
+                raise FileExistsError("Publication destination changed")
+            publish(fd, name, ".ready")
+            os.fsync(fd)
+    os.unlink(".pair", dir_fd=fd)
+    os.fsync(fd)
+
+
 def cleanup(fd):
-    """Under the writer lock, undo a partially linked publication on restart."""
+    """Recover a rename transaction or a legacy hard-link publication."""
+    recover_pair(fd)
     try:
         staged = os.stat(".publishing", dir_fd=fd, follow_symlinks=False)
         meta = os.stat(".metadata", dir_fd=fd, follow_symlinks=False)
@@ -257,7 +300,7 @@ def cleanup(fd):
                     os.unlink(name, dir_fd=fd)
                     os.fsync(fd)
                     break
-    for temp in (".incoming", ".publishing", ".metadata"):
+    for temp in (".incoming", ".publishing", ".metadata", ".ready", ".intent"):
         try:
             os.unlink(temp, dir_fd=fd)
         except FileNotFoundError:
@@ -322,18 +365,24 @@ class Upload:
             if metadata_target(self.meta, self.stream.read()) != (self.name, self.size):
                 raise ValueError("Archive name or size mismatch")
             os.fsync(self.stream.fileno())
-            os.rename(".incoming", ".publishing", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            for target in (self.name, self.meta):
+                if not absent(self.fd, target):
+                    raise FileExistsError(target)
+            publish(self.fd, ".incoming", ".ready")
+            st = regular(os.stat(".ready", dir_fd=self.fd, follow_symlinks=False))
+            with self.create(".intent") as journal:
+                record = json.dumps({"name": self.name.decode(), "dev": st.st_dev,
+                                     "ino": st.st_ino}).encode()
+                if journal.write(record) != len(record):
+                    raise OSError("Short journal write")
+                os.fsync(journal.fileno())
+            publish(self.fd, ".intent", ".pair")
             os.fsync(self.fd)
-            os.link(".publishing", self.name, src_dir_fd=self.fd,
-                    dst_dir_fd=self.fd, follow_symlinks=False)
-            try:
-                os.link(".metadata", self.meta, src_dir_fd=self.fd,
-                        dst_dir_fd=self.fd, follow_symlinks=False)
-            except Exception:
-                os.unlink(self.name, dir_fd=self.fd)
-                raise
+            publish(self.fd, ".ready", self.name)
             os.fsync(self.fd)
-            cleanup(self.fd)
+            publish(self.fd, ".metadata", self.meta)
+            os.fsync(self.fd)
+            os.unlink(".pair", dir_fd=self.fd)
             os.fsync(self.fd)
         finally:
             self.close()

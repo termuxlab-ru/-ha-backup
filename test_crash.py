@@ -30,7 +30,7 @@ def worker(folder, step):
             return result
         return call
 
-    for name in ("rename", "link", "unlink"):
+    for name in ("rename", "unlink"):
         setattr(os, name, stop_after(getattr(os, name)))
     upload.commit()
 
@@ -42,11 +42,11 @@ class CrashRecoveryTests(unittest.TestCase):
                 root = Path(folder)
                 (root / "existing.tar").write_bytes(b"untouched")
                 proc = subprocess.run([sys.executable, __file__, folder, str(step)],
-                                      timeout=10)
-                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                                      timeout=15, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, -signal.SIGKILL, proc.stderr[-900:])
                 store = Store(root)
                 try:
-                    if step < 3:
+                    if step < 4:
                         self.assertEqual(os.listdir(root), ["existing.tar"])
                         upload = Upload(store, b"x.tar")
                         upload.write(block())
