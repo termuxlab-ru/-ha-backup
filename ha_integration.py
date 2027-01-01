@@ -4,7 +4,7 @@ import getpass
 from types import SimpleNamespace
 import unittest
 
-from homeassistant.components.backup import AgentBackup
+from homeassistant.components.backup.util import read_backup
 from homeassistant.components.sftp_storage.client import BackupAgentClient
 import test_transport
 
@@ -23,11 +23,8 @@ class HomeAssistantTest(unittest.TestCase):
             backup_location="/backup")
         entry = SimpleNamespace(runtime_data=connection)
         hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
-        backup = AgentBackup(
-            addons=[], backup_id="abc", date="2026-12-20T10:00:00+00:00",
-            database_included=False, extra_metadata={}, folders=[],
-            homeassistant_included=False, homeassistant_version=None,
-            name="Тест HA", protected=False, size=len(fixture.raw))
+        backup = await asyncio.to_thread(read_backup, fixture.base / "data")
+        self.assertEqual(backup.backup_id, "abc")
 
         async def chunks():
             for offset in range(0, len(fixture.raw), 4194304):
@@ -38,7 +35,11 @@ class HomeAssistantTest(unittest.TestCase):
         async with BackupAgentClient(entry, hass) as client:
             self.assertEqual(await client.async_list_backups(), [backup])
             stream = await client.iter_file("abc")
-        self.assertEqual(b"".join([part async for part in stream]), fixture.raw)
+        downloaded = b"".join([part async for part in stream])
+        self.assertEqual(downloaded, fixture.raw)
+        restored = fixture.base / "restored.tar"
+        await asyncio.to_thread(restored.write_bytes, downloaded)
+        self.assertEqual(await asyncio.to_thread(read_backup, restored), backup)
         async with BackupAgentClient(entry, hass) as client:
             await client.async_delete_backup("abc")
             self.assertEqual(await client.async_list_backups(), [])

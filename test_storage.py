@@ -19,7 +19,13 @@ def block(data=b"payload", offset=0):
 
 def metadata(name="x.tar", size=7, uid="abc"):
     return json.dumps({"file_path": "/backup/" + name,
-                       "metadata": {"backup_id": uid, "size": size}}).encode()
+                       "metadata": {"backup_id": uid, "size": size,
+                                    "addons": [], "folders": [], "extra_metadata": {},
+                                    "date": "2026-12-20T10:00:00+00:00",
+                                    "name": "Тест HA", "protected": False,
+                                    "database_included": False,
+                                    "homeassistant_included": False,
+                                    "homeassistant_version": None}}).encode()
 
 
 def finish(upload):
@@ -205,3 +211,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertFalse(baseline.exists())
         self.assertIn(b"invalid_pairs", result.stdout)
+
+    def test_incomplete_ha_schema(self):
+        raw = json.loads(metadata())
+        del raw["metadata"]["addons"]
+        with self.assertRaises(ValueError):
+            storage.metadata_target(b".abc.metadata.json", json.dumps(raw).encode())
+
+    def test_no_free_metadata_slot(self):
+        with patch.object(storage, "MAX_FILES", 1):
+            with self.assertRaises(PermissionError):
+                Upload(self.store, b"x.tar")
+        self.assertEqual(list(self.root.iterdir()), [])

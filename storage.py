@@ -75,9 +75,15 @@ def metadata_target(name, raw):
         path = doc["file_path"].encode()
         target = filename(path)
         fields = doc["metadata"]
-        if (not target.endswith(b".tar") or path != ROOT + b"/" + target
+        required = {"addons": list, "backup_id": str, "date": str,
+                    "database_included": bool, "extra_metadata": dict,
+                    "folders": list, "homeassistant_included": bool,
+                    "name": str, "protected": bool, "size": int}
+        if (not isinstance(fields, dict) or "homeassistant_version" not in fields
+                or any(type(fields.get(k)) is not t for k, t in required.items())
+                or not target.endswith(b".tar") or path != ROOT + b"/" + target
                 or name != b"." + fields["backup_id"].encode() + b".metadata.json"
-                or not isinstance(fields.get("size"), int) or fields["size"] <= 0):
+                or fields["size"] <= 0):
             raise ValueError
         return target, fields["size"]
     except (TypeError, AttributeError, KeyError, ValueError, RecursionError) as err:

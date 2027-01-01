@@ -52,7 +52,7 @@ class StartupTests(unittest.TestCase):
         self.assertFalse((self.home / "calls").exists())
 
     def test_lan_retry(self):
-        with patch("supervisor.available", side_effect=[False]*7 + [True]),              patch("supervisor.time.sleep") as sleep:
+        with patch("supervisor.available", side_effect=[False]*7 + [True]), patch("supervisor.time.sleep") as sleep:
             supervisor.wait_lan("192.168.1.25", Mock())
             self.assertEqual([x.args[0] for x in sleep.call_args_list], [2,4,8,16,32,60,60])
 

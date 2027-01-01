@@ -64,6 +64,11 @@ class TransportTests(unittest.TestCase):
             self.fail("sshd did not start")
         self.payload = os.urandom(5 * 1024**2)
         with tarfile.open(base / "data", "w") as tar:
+            manifest = json.dumps({"slug": "abc", "name": "Тест HA",
+                                   "date": "2026-12-20T10:00:00+00:00"}).encode()
+            header = tarfile.TarInfo("./backup.json")
+            header.size = len(manifest)
+            tar.addfile(header, io.BytesIO(manifest))
             info = tarfile.TarInfo("sample.bin")
             info.size = len(self.payload)
             tar.addfile(info, io.BytesIO(self.payload))
