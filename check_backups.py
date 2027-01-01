@@ -4,15 +4,21 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import sys
 from pathlib import Path
 
-from storage import META_LIMIT, Store, metadata_target
+from storage import META_LIMIT, NAME, STAGING, Store, metadata_target
 
 
 def inventory(folder, include_metadata=False):
-    store = Store(folder)
+    store = Store(folder, recover=False)
     try:
         fcntl.flock(store.fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        pending = set(os.listdir(store.fd)).intersection((*STAGING, ".pair"))
+        if pending:
+            raise RuntimeError("Unfinished upload. Files left untouched: " +
+                               ", ".join(sorted(pending)))
         records = []
         archives = {}
         references = {}
@@ -51,20 +57,36 @@ def inventory(folder, include_metadata=False):
 
 def verify(current, saved):
     actual = {r["name"]: r for r in current["files"]}
-    expected = {r["name"]: r for r in saved["files"]}
-    if not any(n.endswith(".tar") for n in expected):
-        raise ValueError("No archives in baseline")
+    if (not isinstance(saved, dict) or not isinstance(saved.get("files"), list)
+            or not saved["files"] or saved.get("invalid_pairs")):
+        raise ValueError("Invalid or empty baseline")
+    expected = {}
+    for record in saved["files"]:
+        if not isinstance(record, dict):
+            raise ValueError("Invalid baseline record")
+        name = record.get("name")
+        digest = record.get("sha256")
+        if (not isinstance(name, str) or not NAME.fullmatch(os.fsencode(name))
+                or name in expected or type(record.get("size")) is not int
+                or record["size"] <= 0 or not isinstance(digest, str)
+                or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise ValueError("Invalid or duplicate baseline record")
+        expected[name] = record
+    if sum(name.endswith(".tar") for name in expected) * 2 != len(expected):
+        raise ValueError("Incomplete baseline: archive and metadata counts differ")
     return sorted(set(current["invalid_pairs"]) |
                   {n for n, r in expected.items() if actual.get(n) != r})
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--save", type=Path)
     group.add_argument("--verify", type=Path)
     args = parser.parse_args()
+    if args.save and args.save.resolve().is_relative_to(args.folder.resolve()):
+        parser.error("Save the baseline outside the backup directory")
     result = inventory(args.folder, include_metadata=True)
     if args.verify:
         failures = verify(result, json.loads(args.verify.read_text()))
@@ -76,7 +98,18 @@ if __name__ == "__main__":
     if args.save:
         if not result["files"]:
             parser.error("No backups to record")
-        with args.save.open("x") as output:
+        with os.fdopen(os.open(args.save, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                               0o600), "w") as output:
             json.dump(result, output, indent=2)
     else:
         print(json.dumps(result, indent=2))
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BlockingIOError:
+        print("Storage busy. Retry when the transfer finishes.", file=sys.stderr)
+        raise SystemExit(2)
+    except (OSError, RuntimeError, ValueError, RecursionError) as error:
+        print(f"Check failed: {error}", file=sys.stderr)
+        raise SystemExit(2)

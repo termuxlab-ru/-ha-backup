@@ -1,9 +1,25 @@
 # HA Backup for Termux
 
 Дополнительная копия Home Assistant на Android. **Лабораторный прототип.**
-Проверки на Linux не подтверждают работу Android или восстановление системы HA.
+[Результаты испытаний и условия выпуска](RELEASE.md) · [Проверки GitHub](https://github.com/termuxlab-ru/-ha-backup/actions)
+
+На одном телефоне проверены локальная передача, нагрузка и 10 минут фоновой работы.
+Восстановление HA Core проверено на Linux в тестовом каталоге.
 Используйте только выделенное тестовое устройство без секретов и изолированную сеть.
 Не открывайте порт в интернет. Сохраните независимую копию и ключ восстановления отдельно.
+
+## Быстрый старт без установки сервера
+
+В Termux с Git, Python 3.11+ и OpenSSH выполните в новом каталоге проекта
+
+```sh
+git clone --depth 1 https://github.com/termuxlab-ru/-ha-backup.git ha-backup
+cd ha-backup
+bash android-check.sh
+```
+
+Команда загружает текущую ветку разработки. Если уже распаковали ZIP,
+перейдите в папку ha-backup и выполните только последнюю команду.
 
 ## Установка на чистом устройстве
 
@@ -38,7 +54,12 @@ python check_backups.py ~/.ha-backup/storage --save ~/baseline.json
 python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
 ```
 
-Сохраните эталон отдельно. Повторная запись поверх него запрещена. Код 1 означает
+Проверка открывает хранилище только для чтения. Храните эталон вне каталога
+хранилища и сохраните его независимую копию. Код 0 означает успешную проверку.
+Код 2 означает, что проверку выполнить не удалось. При занятом хранилище
+дождитесь конца передачи. При незавершённой записи сохраните копию всего
+каталога со скрытыми файлами до восстановления. Не удаляйте журнал вручную.
+Повторная запись поверх него запрещена. Код 1 означает
 пропажу или изменение ранее учтённых файлов, включая плановое удаление,
 либо нарушение соответствия архива метаданным. Допускаются новые полные пары.
 Если есть invalid_pairs, сохраните файлы отдельно и проверьте причину перед повторной передачей. SHA-256 не доказывает, что исходный архив пригоден для восстановления.
@@ -132,24 +153,6 @@ python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
 и контрольная запись тестовой таблицы. Это не загрузка полноценной установки
 HA OS с дополнениями, пользовательскими интеграциями и реальными устройствами.
 
-## English
-
-Lab only. Use a disposable Termux installation on an isolated LAN. Keep independent
-backups and recovery keys. Run the setup command above with your phone IP and a
-dedicated Ed25519 public key. Start the foreground server as shown in step 2.
-Use the printed username, port 8023, unencrypted private key and /backup in HA
-SFTP Storage. Enable the location, upload, download and restore on a separate test
-instance before relying on it. CI exercises encrypted Core recovery in a disposable directory.
-Android and a full HA OS restore remain unverified.
-
-Application-level SFTP filtering only. No OS jail. The client can delete backups.
-One sequential writer, no overwrite, 4 GiB quota and 256 MiB reserve. Send the archive
-and matching metadata in one session, in that order. The server discards a lone
-archive. A power loss during publication can still leave an incomplete pair. Keep the SHA-256 baseline offline.
-Verification reports changed or missing files and allows additions.
-
-[Termux Lab](https://t.me/termuxlab_ru)
-
 ## Суточная проверка на одном телефоне
 
 В отдельной сессии Termux выполните
@@ -172,3 +175,22 @@ Verification reports changed or missing files and allows additions.
 запуск копии run.sh до получения IP, передача по SFTP, перезапуск службы,
 скачивание и побайтовая сверка. Этот сценарий не проверяет физический Wi-Fi,
 перезагрузку Android или запуск приложения Termux:Boot.
+
+## English
+
+Lab only. Use a disposable Termux installation on an isolated LAN. Keep independent
+backups and recovery keys. Run the setup command above with your phone IP and a
+dedicated Ed25519 public key. Start the foreground server as shown in step 2.
+Use the printed username, port 8023, unencrypted private key and /backup in HA
+SFTP Storage. Enable the location, upload, download and restore on a separate test
+instance before relying on it. CI exercises encrypted Core recovery in a disposable directory.
+One Android phone passed loopback checks. Physical Wi-Fi transfer, boot startup,
+24-hour stability and a full HA OS restore still require confirmation.
+
+Application-level SFTP filtering only. No OS jail. The client can delete backups.
+One sequential writer, no overwrite, 4 GiB quota and 256 MiB reserve. Send the archive
+and matching metadata in one session, in that order. The server discards a lone
+archive. A power loss during publication can still leave an incomplete pair. Keep the SHA-256 baseline offline.
+Verification reports changed or missing files and allows additions.
+
+[Termux Lab](https://t.me/termuxlab_ru)

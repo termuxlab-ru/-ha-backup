@@ -46,3 +46,20 @@ jobs:
           python-version: '3.12'
       - run: sudo apt-get update -qq && sudo apt-get install -y iproute2 openssh-server openssh-client
       - run: bash ci-network.sh
+  package:
+    needs: [checks, ha-client, lan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update -qq && sudo apt-get install -y openssh-server openssh-client unzip
+      - run: bash package.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ha-backup-lab-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

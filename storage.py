@@ -14,6 +14,7 @@ RESERVE = 256 * 1024**2
 MAX_FILES = 1024
 META_LIMIT = 1024**2
 ROOT = b"/backup"
+STAGING = (".incoming", ".publishing", ".metadata", ".ready", ".intent")
 NAME = re.compile(rb"(?:[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.tar|\.[\w-]+\.metadata\.json)")
 
 
@@ -91,11 +92,13 @@ def metadata_target(name, raw):
 
 
 class Store:
-    def __init__(self, folder):
+    def __init__(self, folder, *, recover=True):
         self.fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
         self.handles = {}
         self.counter = 0
         self.pending = None
+        if not recover:
+            return
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -300,7 +303,7 @@ def cleanup(fd):
                     os.unlink(name, dir_fd=fd)
                     os.fsync(fd)
                     break
-    for temp in (".incoming", ".publishing", ".metadata", ".ready", ".intent"):
+    for temp in STAGING:
         try:
             os.unlink(temp, dir_fd=fd)
         except FileNotFoundError:

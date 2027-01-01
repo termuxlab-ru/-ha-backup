@@ -245,3 +245,45 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 Upload(self.store, b"x.tar")
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_inventory_preserves_recovery_files(self):
+        from check_backups import inventory
+        names = (*storage.STAGING, ".pair")
+        for name in names:
+            (self.root / name).write_bytes(b"keep")
+        with self.assertRaisesRegex(RuntimeError, "Unfinished"):
+            inventory(self.root, True)
+        for name in names:
+            self.assertEqual((self.root / name).read_bytes(), b"keep")
+
+    def test_inventory_during_upload(self):
+        from check_backups import inventory
+        upload = Upload(self.store, b"x.tar")
+        upload.write(block())
+        with self.assertRaises(BlockingIOError):
+            inventory(self.root, True)
+        finish(upload)
+        self.assertEqual(inventory(self.root, True)["invalid_pairs"], [])
+
+    def test_baseline_validation(self):
+        from check_backups import inventory, verify
+        (self.root / "x.tar").write_bytes(b"payload")
+        (self.root / ".abc.metadata.json").write_bytes(metadata())
+        valid = inventory(self.root, True)
+        for records in ([], valid["files"][:1], valid["files"] * 2, [None],
+                        [{"name": "x.tar", "size": 7, "sha256": "bad"}]):
+            with self.assertRaises(ValueError):
+                verify(valid, {"files": records})
+        self.assertEqual(verify(valid, valid), [])
+
+    def test_baseline_destination(self):
+        (self.root / "x.tar").write_bytes(b"payload")
+        (self.root / ".abc.metadata.json").write_bytes(metadata())
+        cmd = [sys.executable, "check_backups.py", self.root, "--save"]
+        inside = self.root / "baseline.json"
+        outside = self.base / "baseline.json"
+        self.assertEqual(subprocess.run(cmd + [inside], capture_output=True).returncode, 2)
+        self.assertFalse(inside.exists())
+        subprocess.run(cmd + [outside], capture_output=True, check=True)
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(subprocess.run(cmd + [outside], capture_output=True).returncode, 2)
