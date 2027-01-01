@@ -1,5 +1,6 @@
 """Loopback only. No Android device or existing SSH configuration required."""
 import asyncio
+import errno
 import getpass
 import io
 import json
@@ -50,8 +51,7 @@ class TransportTests(unittest.TestCase):
                                     (base / "host_key.pub").read_text())
         proc = subprocess.Popen([sshd, "-D", "-e", "-f", str(base / "sshd_config")],
                                 stderr=None, text=True)
-        self.addCleanup(proc.communicate, timeout=10)
-        self.addCleanup(proc.terminate)
+        self.addCleanup(self.stop_listener, proc, self.port)
         for _ in range(100):
             if proc.poll() is not None:
                 self.fail("sshd exited during startup")
@@ -75,15 +75,33 @@ class TransportTests(unittest.TestCase):
         self.raw = (base / "data").read_bytes()
         (base / "meta").write_bytes(metadata(size=len(self.raw)))
 
+    @staticmethod
+    def stop_listener(proc, port):
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise AssertionError("Test sshd required forced shutdown")
+        with socket.socket() as sock:
+            sock.settimeout(2)
+            result = sock.connect_ex(("127.0.0.1", port))
+            if result != errno.ECONNREFUSED:
+                raise AssertionError(f"Could not confirm port {port} closed: {result}")
+
     def sftp(self, batch, key="key"):
         return subprocess.run(["sftp", "-F", "/dev/null", "-oIdentitiesOnly=yes",
+                               "-oIdentityAgent=none", "-oGlobalKnownHostsFile=/dev/null",
                                "-oUserKnownHostsFile=hosts", "-oStrictHostKeyChecking=yes",
                                "-P", str(self.port), "-i", key, "-b", "-", "127.0.0.1"],
                               cwd=self.base, input=batch, text=True,
                               capture_output=True, timeout=30)
 
     def test_loopback(self):
-        self.assertNotEqual(self.sftp("ls\n", "other").returncode, 0)
+        denied = self.sftp("ls\n", "other")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("Permission denied", denied.stderr, denied.stderr)
         result = self.sftp("cd /backup\nput data x.tar\nput meta .abc.metadata.json\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         for action in ("--save", "--verify"):
@@ -92,6 +110,8 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(check.returncode, 0, check.stderr)
         result = self.sftp("cd /backup\nget x.tar restored\nrm x.tar\nrm .abc.metadata.json\n")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.base / "restored").read_bytes() == self.raw,
+                        "Downloaded TAR differs from source")
         with tarfile.open(self.base / "restored") as tar:
             self.assertEqual(tar.extractfile("sample.bin").read(), self.payload)
         self.assertEqual(list((self.base / "storage").iterdir()), [])

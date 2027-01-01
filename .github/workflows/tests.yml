@@ -16,6 +16,7 @@ jobs:
       - run: python -c "import asyncssh"
       - run: python -m unittest -v
       - run: bash android-check.sh
+      - run: bash android-sftp.sh
       - name: Test without os.link
         run: |
           lab=$(mktemp -d)
