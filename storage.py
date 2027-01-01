@@ -157,9 +157,14 @@ class Store:
             if op == 16:
                 return b"h" + u32(1) + entry(ROOT+b"/"+name, self.stat(name))
             if op == 13:
-                with self.reader(name) as stream:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    os.unlink(name, dir_fd=self.fd)
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    with self.reader(name) as stream:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        os.unlink(name, dir_fd=self.fd)
+                        os.fsync(self.fd)
+                finally:
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
                 return status(0)
             if len(self.handles) >= 16:
                 raise PermissionError
@@ -230,7 +235,29 @@ class Store:
 
 
 def cleanup(fd):
-    for temp in (".incoming", ".metadata"):
+    """Under the writer lock, undo a partially linked publication on restart."""
+    try:
+        staged = os.stat(".publishing", dir_fd=fd, follow_symlinks=False)
+        meta = os.stat(".metadata", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        # The staging links survive until both final links have been synced.
+        # Remove only a newly linked, unpaired name of exactly the staged inode.
+        if (stat.S_ISREG(staged.st_mode) and stat.S_ISREG(meta.st_mode)
+                and sorted((staged.st_nlink, meta.st_nlink)) == [1, 2]):
+            partial = staged if staged.st_nlink == 2 else meta
+            suffix = b".tar" if partial is staged else b".metadata.json"
+            for item in os.listdir(fd):
+                name = os.fsencode(item)
+                if not name.endswith(suffix) or not NAME.fullmatch(name):
+                    continue
+                current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if os.path.samestat(current, partial):
+                    os.unlink(name, dir_fd=fd)
+                    os.fsync(fd)
+                    break
+    for temp in (".incoming", ".publishing", ".metadata"):
         try:
             os.unlink(temp, dir_fd=fd)
         except FileNotFoundError:
@@ -295,7 +322,9 @@ class Upload:
             if metadata_target(self.meta, self.stream.read()) != (self.name, self.size):
                 raise ValueError("Archive name or size mismatch")
             os.fsync(self.stream.fileno())
-            os.link(".incoming", self.name, src_dir_fd=self.fd,
+            os.rename(".incoming", ".publishing", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            os.fsync(self.fd)
+            os.link(".publishing", self.name, src_dir_fd=self.fd,
                     dst_dir_fd=self.fd, follow_symlinks=False)
             try:
                 os.link(".metadata", self.meta, src_dir_fd=self.fd,
@@ -303,6 +332,7 @@ class Upload:
             except Exception:
                 os.unlink(self.name, dir_fd=self.fd)
                 raise
+            os.fsync(self.fd)
             cleanup(self.fd)
             os.fsync(self.fd)
         finally:

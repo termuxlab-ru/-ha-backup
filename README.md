@@ -54,8 +54,10 @@ python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
   архив, затем .ID.metadata.json (до 1 МиБ). До закрытия метаданных архив
   остаётся временным. Проверяются путь, идентификатор и размер. Одиночная
   загрузка .tar обычным SFTP-клиентом не сохраняется.
-  Публикация двух имён и удаление пары не атомарны при аварии устройства.
-  После сбоя запустите проверку целостности.
+  При открытии хранилища после остановки процесса сервер откатывает неполную
+  публикацию по временным ссылкам. Удаление пары остаётся двумя операциями.
+  После сбоя запустите проверку целостности. Физическое отключение питания
+  и особенности файловой системы Android не проверены.
 - Журнал ~/.ha-backup/server.log ротируется во время работы при 1 МиБ,
   сохраняется один предыдущий файл. При ошибке sshd скрипт пытается отправить
   уведомление через доступную команду termux-notification. При остановке Android
@@ -65,6 +67,14 @@ python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
   Пока адрес недоступен, скрипт повторяет проверку с интервалом от 2 до 60 секунд.
   Смена адреса и остановка процесса Android требуют ручного вмешательства.
 
+## Локальная проверка в Termux без перезагрузки
+
+На Android с Python 3.11+ и OpenSSH из каталога исходников выполните
+`python -m unittest -v test_backups test_storage test_crash`. Тесты работают
+во временных каталогах, используют локальный клиент sftp с параметром -D,
+не запускают сетевой сервер и не меняют автозапуск. Сигнал остановки получает
+только дочерний тестовый процесс. Не используйте для теста рабочие архивы.
+
 ## Проверки разработчика
 
 На Linux нужны Python 3.11+, клиент и сервер OpenSSH. Выполните
@@ -72,8 +82,12 @@ python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
 Для проверки AsyncSSH установите зависимости по версиям из .github/workflows/tests.yml.
 Отдельный тест `python -m unittest -v ha_integration` использует клиент SFTP Storage
 из пакета Home Assistant с тестовыми параметрами и синтетическим архивом.
-Он сверяет описание копии через read_backup до передачи и после скачивания.
-Он не запускает панель HA и не восстанавливает систему.
+Первый сценарий сверяет описание архива через read_backup до и после передачи.
+Второй создаёт зашифрованную копию CoreBackupReaderWriter, загружает и скачивает
+её по SFTP, затем вызывает restore_backup в новом временном каталоге.
+Проверяются конфигурация, файл автоматизаций, маркер .storage, целостность SQLite
+и контрольная запись тестовой таблицы. Это не загрузка полноценной установки
+HA OS с дополнениями, пользовательскими интеграциями и реальными устройствами.
 
 ## English
 
@@ -82,7 +96,8 @@ backups and recovery keys. Run the setup command above with your phone IP and a
 dedicated Ed25519 public key. Start the foreground server as shown in step 2.
 Use the printed username, port 8023, unencrypted private key and /backup in HA
 SFTP Storage. Enable the location, upload, download and restore on a separate test
-instance before relying on it. Android and HA recovery remain unverified.
+instance before relying on it. CI exercises encrypted Core recovery in a disposable directory.
+Android and a full HA OS restore remain unverified.
 
 Application-level SFTP filtering only. No OS jail. The client can delete backups.
 One sequential writer, no overwrite, 4 GiB quota and 256 MiB reserve. Send the archive
