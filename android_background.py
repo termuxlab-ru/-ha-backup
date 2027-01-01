@@ -30,7 +30,7 @@ def schedule(probe, report, count=10, interval=60, tolerance=15,
         while now < due:
             if now < start - 1:
                 raise RuntimeError("Clock changed during test")
-            sleep(min(10, due - now))
+            sleep(min(30 if interval >= 900 else 10, due - now))
             now = clock()
         delay = now - due
         if delay <= tolerance:
@@ -45,11 +45,13 @@ def schedule(probe, report, count=10, interval=60, tolerance=15,
     return missed, worst
 
 
-def run(report, quick):
+def run(report, quick, day=False):
     fixture = TransportTests("test_loopback")
     # Use a cleanup stack so teardown errors cannot be swallowed by unittest.
     with contextlib.ExitStack() as stack:
         fixture.addCleanup = stack.callback
+        if day:
+            fixture.payload_bytes = 256 * 1024
         fixture.setUp()
         expected = hashlib.sha256(fixture.raw).digest()
         restored = fixture.base / "restored"
@@ -70,6 +72,9 @@ def run(report, quick):
         if quick:
             report("CI smoke test only")
             missed, worst = schedule(probe, report, 2, 2, 1.9)
+        elif day:
+            report("24H START | 96 checks every 15 min | 127.0.0.1")
+            missed, worst = schedule(probe, report, count=96, interval=900, tolerance=60)
         else:
             report("LOCK SCREEN NOW | 10 min | 127.0.0.1")
             missed, worst = schedule(probe, report)
@@ -77,7 +82,7 @@ def run(report, quick):
     if missed:
         report("HA BACKGROUND DELAY")
         return 2
-    report("SMOKE OK" if quick else "HA BACKGROUND TEST OK")
+    report("SMOKE OK" if quick else ("HA 24H TEST OK" if day else "HA BACKGROUND TEST OK"))
     return 0
 
 
@@ -87,7 +92,9 @@ def stop(*_):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--smoke", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true")
+    mode.add_argument("--day", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     for tool in ("sftp", "sshd", "ssh", "ssh-keygen"):
@@ -106,7 +113,7 @@ def main():
 
         print("Log:", log.name, flush=True)
         try:
-            return run(report, args.smoke)
+            return run(report, args.smoke, args.day)
         except KeyboardInterrupt:
             report("Stopped")
             return 130

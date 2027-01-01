@@ -25,6 +25,8 @@ except ImportError:
 
 
 class TransportTests(unittest.TestCase):
+    payload_bytes = 5 * 1024**2
+
     def setUp(self):
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         if not Path(sshd).exists():
@@ -62,7 +64,7 @@ class TransportTests(unittest.TestCase):
                 time.sleep(.05)
         else:
             self.fail("sshd did not start")
-        self.payload = os.urandom(5 * 1024**2)
+        self.payload = os.urandom(self.payload_bytes)
         with tarfile.open(base / "data", "w") as tar:
             manifest = json.dumps({"slug": "abc", "name": "Тест HA",
                                    "date": "2026-12-20T10:00:00+00:00"}).encode()

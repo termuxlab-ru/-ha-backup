@@ -30,3 +30,16 @@ class ScheduleTests(unittest.TestCase):
 
     def test_slow_transfer_is_late(self):
         self.assertEqual(self.simulate(duration=16)[:2], (10, 16))
+
+    def test_virtual_day(self):
+        now = 0
+        calls = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        result = bg.schedule(lambda: calls.append(now), lambda _: None, count=96,
+                             interval=900, tolerance=60, clock=lambda: now, sleep=advance)
+        self.assertEqual(result, (0, 0))
+        self.assertEqual(calls, list(range(900, 86401, 900)))

@@ -36,3 +36,13 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y openssh-server
       - run: python -m pip install homeassistant==2026.12.4 asyncssh==2.24.1
       - run: python -m unittest -v ha_integration
+  lan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update -qq && sudo apt-get install -y iproute2 openssh-server openssh-client
+      - run: bash ci-network.sh
