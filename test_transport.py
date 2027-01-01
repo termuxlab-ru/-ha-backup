@@ -90,13 +90,15 @@ class TransportTests(unittest.TestCase):
             if result != errno.ECONNREFUSED:
                 raise AssertionError(f"Could not confirm port {port} closed: {result}")
 
-    def sftp(self, batch, key="key"):
-        return subprocess.run(["sftp", "-F", "/dev/null", "-oIdentitiesOnly=yes",
+    def client_command(self, key="key"):
+        return ["sftp", "-F", "/dev/null", "-oIdentitiesOnly=yes",
                                "-oIdentityAgent=none", "-oGlobalKnownHostsFile=/dev/null",
                                "-oUserKnownHostsFile=hosts", "-oStrictHostKeyChecking=yes",
-                               "-P", str(self.port), "-i", key, "-b", "-", "127.0.0.1"],
-                              cwd=self.base, input=batch, text=True,
-                              capture_output=True, timeout=30)
+                               "-P", str(self.port), "-i", key, "-b", "-", "127.0.0.1"]
+
+    def sftp(self, batch, key="key", timeout=30):
+        return subprocess.run(self.client_command(key), cwd=self.base, input=batch,
+                              text=True, capture_output=True, timeout=timeout)
 
     def test_loopback(self):
         denied = self.sftp("ls\n", "other")

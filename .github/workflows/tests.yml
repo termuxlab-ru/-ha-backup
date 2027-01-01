@@ -17,6 +17,7 @@ jobs:
       - run: python -m unittest -v
       - run: bash android-check.sh
       - run: bash android-sftp.sh
+      - run: python -E -s -B -X utf8 android_stress.py
       - name: Test without os.link
         run: |
           lab=$(mktemp -d)
