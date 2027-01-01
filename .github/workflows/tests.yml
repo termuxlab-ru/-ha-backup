@@ -15,6 +15,7 @@ jobs:
       - run: python -m pip install asyncssh==2.24.1
       - run: python -c "import asyncssh"
       - run: python -m unittest -v
+      - run: bash android-check.sh
   ha-client:
     runs-on: ubuntu-latest
     timeout-minutes: 12

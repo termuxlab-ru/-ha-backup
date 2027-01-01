@@ -107,14 +107,16 @@ class StorageTests(unittest.TestCase):
     def test_openssh(self):
         shutil.copy(storage.__file__, self.base / "storage.py")
         runner = self.base / "run"
-        runner.write_text("#!/bin/sh\nexec " + shlex.join(
+        shell = shutil.which("sh")
+        self.assertIsNotNone(shell)
+        runner.write_text(f"#!{shell}\nexec " + shlex.join(
             [sys.executable, "-I", str(self.base / "storage.py")]) + "\n")
         runner.chmod(0o700)
         content = os.urandom(1200000)
         (self.base / "data").write_bytes(content)
         (self.base / "meta").write_bytes(metadata(size=len(content)))
         result = subprocess.run(
-            ["sftp", "-b", "-", "-D", str(runner)], cwd=self.base, text=True,
+            ["sftp", "-F", os.devnull, "-b", "-", "-D", str(runner)], cwd=self.base, text=True,
             input="cd /backup\nput data x.tar\nput meta .abc.metadata.json\n"
                   "ls -a\nget x.tar downloaded\nget .abc.metadata.json copy\n"
                   "rm x.tar\nrm .abc.metadata.json\n",

@@ -70,7 +70,7 @@ python check_backups.py ~/.ha-backup/storage --verify ~/baseline.json
 ## Локальная проверка в Termux без перезагрузки
 
 На Android с Python 3.11+ и OpenSSH из каталога исходников выполните
-`python -m unittest -v test_backups test_storage test_crash`. Тесты работают
+`bash android-check.sh`. Тесты работают
 во временных каталогах, используют локальный клиент sftp с параметром -D,
 не запускают сетевой сервер и не меняют автозапуск. Сигнал остановки получает
 только дочерний тестовый процесс. Не используйте для теста рабочие архивы.
