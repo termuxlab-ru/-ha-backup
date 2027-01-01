@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shlex
@@ -14,6 +15,18 @@ from storage import Packet, Store, Upload, string, u32
 
 def block(data=b"payload", offset=0):
     return Packet(offset.to_bytes(8, "big") + string(data))
+
+
+def metadata(name="x.tar", size=7, uid="abc"):
+    return json.dumps({"file_path": "/backup/" + name,
+                       "metadata": {"backup_id": uid, "size": size}}).encode()
+
+
+def finish(upload):
+    upload.finish_archive()
+    upload.begin_metadata(b".abc.metadata.json")
+    upload.write(block(metadata(upload.name.decode())))
+    upload.commit()
 
 
 class StorageTests(unittest.TestCase):
@@ -44,7 +57,7 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 upload = Upload(self.store, name)
                 upload.write(block())
-                upload.commit()
+                finish(upload)
         self.assertEqual(outside.read_bytes(), b"secret")
 
     def test_disconnect(self):
@@ -61,7 +74,7 @@ class StorageTests(unittest.TestCase):
         upload.write(block())
         with self.assertRaises(BlockingIOError):
             Upload(self.store, b"y.tar")
-        upload.commit()
+        finish(upload)
         with self.assertRaises(PermissionError):
             Upload(self.store, b"x.tar")
         self.assertEqual((self.root / "x.tar").read_bytes(), b"payload")
@@ -93,7 +106,7 @@ class StorageTests(unittest.TestCase):
         runner.chmod(0o700)
         content = os.urandom(1200000)
         (self.base / "data").write_bytes(content)
-        (self.base / "meta").write_text('{"file_path":"/backup/x.tar"}')
+        (self.base / "meta").write_bytes(metadata(size=len(content)))
         result = subprocess.run(
             ["sftp", "-b", "-", "-D", str(runner)], cwd=self.base, text=True,
             input="cd /backup\nput data x.tar\nput meta .abc.metadata.json\n"
@@ -110,9 +123,11 @@ class StorageTests(unittest.TestCase):
         archive = self.root / "x.tar"
         archive.write_bytes(b"abc")
         meta = self.root / ".abc.metadata.json"
-        meta.write_bytes(b"{}")
+        meta.write_bytes(metadata(size=3))
         saved = inventory(self.root, True)
         (self.root / "new.tar").write_bytes(b"def")
+        self.assertEqual(verify(inventory(self.root, True), saved), ["new.tar"])
+        (self.root / ".new.metadata.json").write_bytes(metadata("new.tar", 3, "new"))
         self.assertEqual(verify(inventory(self.root, True), saved), [])
         archive.write_bytes(b"xyz")
         meta.unlink()
@@ -125,3 +140,68 @@ class StorageTests(unittest.TestCase):
                 self.store.request(13, Packet(string(b"x.tar")))
         self.store.request(13, Packet(string(b"x.tar")))
         self.assertFalse((self.root / "x.tar").exists())
+
+    def test_disconnect_between_uploads(self):
+        other = Store(self.root)
+        key = other.request(3, Packet(string(b"x.tar") + u32(26)))[1:]
+        other.request(6, Packet(key + block().data))
+        other.request(4, Packet(key))
+        self.assertEqual(self.store.listing(), [])
+        other.close()
+        self.assertEqual(list(self.root.iterdir()), [])
+        upload = Upload(self.store, b"x.tar")
+        upload.write(block())
+        finish(upload)
+
+    def test_recover_after_link_before_cleanup(self):
+        (self.root / ".incoming").write_bytes(b"12345")
+        os.link(self.root / ".incoming", self.root / "x.tar")
+        with patch.object(storage, "QUOTA", 7):
+            upload = Upload(self.store, b"y.tar")
+            with self.assertRaises(PermissionError):
+                upload.write(block(b"abc"))
+            upload.close()
+        self.assertEqual(self.store.stat(b"x.tar").st_size, 5)
+
+    def test_reject_bad_pairs(self):
+        for raw in (b"{}", b"invalid", metadata("other.tar"), metadata(size=2),
+                    metadata(uid="wrong"), metadata("../x.tar")):
+            upload = Upload(self.store, b"x.tar")
+            upload.write(block())
+            upload.finish_archive()
+            upload.begin_metadata(b".abc.metadata.json")
+            upload.write(block(raw))
+            with self.assertRaises((ValueError, PermissionError)):
+                upload.commit()
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_no_room_for_metadata(self):
+        with patch.object(storage, "QUOTA", 7):
+            upload = Upload(self.store, b"x.tar")
+            upload.write(block())
+            upload.finish_archive()
+            upload.begin_metadata(b".abc.metadata.json")
+            with self.assertRaises(PermissionError):
+                upload.write(block(metadata()))
+            with self.assertRaises(PermissionError):
+                upload.commit()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_existing_metadata_preserved(self):
+        existing = self.root / ".abc.metadata.json"
+        existing.write_bytes(b"original")
+        upload = Upload(self.store, b"x.tar")
+        upload.write(block())
+        with self.assertRaises(FileExistsError):
+            finish(upload)
+        self.assertEqual(existing.read_bytes(), b"original")
+        self.assertFalse((self.root / "x.tar").exists())
+
+    def test_offline_incomplete(self):
+        (self.root / "x.tar").write_bytes(b"bad")
+        baseline = self.base / "baseline.json"
+        result = subprocess.run([sys.executable, "check_backups.py", str(self.root),
+                                 "--save", str(baseline)], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(baseline.exists())
+        self.assertIn(b"invalid_pairs", result.stdout)

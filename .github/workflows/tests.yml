@@ -1,4 +1,4 @@
-name: Initial checks
+name: Backup checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -10,5 +10,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: bash -n setup.sh
+      - run: bash -n setup.sh && bash -n run.sh
+      - run: sudo apt-get update -qq && sudo apt-get install -y openssh-server openssh-client
+      - run: python -m pip install asyncssh==2.24.1
+      - run: python -c "import asyncssh"
       - run: python -m unittest -v

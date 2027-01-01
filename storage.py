@@ -1,5 +1,6 @@
 """Small SFTP v3 subsystem for OpenSSH. Only one virtual directory."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ import sys
 QUOTA = 4 * 1024**3
 RESERVE = 256 * 1024**2
 MAX_FILES = 1024
+META_LIMIT = 1024**2
 ROOT = b"/backup"
 NAME = re.compile(rb"(?:[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.tar|\.[\w-]+\.metadata\.json)")
 
@@ -65,11 +67,37 @@ def regular(st):
     return st
 
 
+def metadata_target(name, raw):
+    try:
+        if len(raw) > META_LIMIT:
+            raise ValueError
+        doc = json.loads(raw.decode("utf-8"))
+        path = doc["file_path"].encode()
+        target = filename(path)
+        fields = doc["metadata"]
+        if (not target.endswith(b".tar") or path != ROOT + b"/" + target
+                or name != b"." + fields["backup_id"].encode() + b".metadata.json"
+                or not isinstance(fields.get("size"), int) or fields["size"] <= 0):
+            raise ValueError
+        return target, fields["size"]
+    except (TypeError, AttributeError, KeyError, ValueError, RecursionError) as err:
+        raise ValueError("Invalid HA metadata") from err
+
+
 class Store:
     def __init__(self, folder):
         self.fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
         self.handles = {}
         self.counter = 0
+        self.pending = None
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        try:
+            cleanup(self.fd)
+        finally:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
 
     def stat(self, name):
         return regular(os.stat(name, dir_fd=self.fd, follow_symlinks=False))
@@ -133,6 +161,17 @@ class Store:
             if flags == 1:
                 return self.handle(self.reader(name))
             if flags in (26, 42, 58):
+                if name.endswith(b".json"):
+                    if self.pending is None:
+                        raise PermissionError
+                    upload = self.pending
+                    self.pending = None
+                    try:
+                        upload.begin_metadata(name)
+                    except Exception:
+                        upload.close()
+                        raise
+                    return self.handle(upload)
                 return self.handle(Upload(self, name))
             raise PermissionError
 
@@ -143,7 +182,15 @@ class Store:
         if op == 4:
             del self.handles[key]
             if isinstance(obj, Upload):
-                obj.commit()
+                if obj.meta is None:
+                    try:
+                        obj.finish_archive()
+                    except Exception:
+                        obj.close()
+                        raise
+                    self.pending = obj
+                else:
+                    obj.commit()
             elif not isinstance(obj, list):
                 obj.close()
             return status(0)
@@ -168,40 +215,58 @@ class Store:
         raise PermissionError
 
     def close(self):
+        if self.pending is not None:
+            self.pending.close()
         for obj in self.handles.values():
             if not isinstance(obj, list):
                 obj.close()
         os.close(self.fd)
 
 
+def cleanup(fd):
+    for temp in (".incoming", ".metadata"):
+        try:
+            os.unlink(temp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
 class Upload:
     """One writer across sessions. Publish exclusively on successful CLOSE."""
     def __init__(self, store, name):
         self.name = name
+        self.meta = None
         self.fd = os.open(".", os.O_DIRECTORY, dir_fd=store.fd)
         self.failed = False
         self.stream = None
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cleanup(self.fd)
             items = store.listing()
-            if len(items) >= MAX_FILES or any(n == name for n, _ in items):
+            if len(items) + 2 > MAX_FILES or any(n == name for n, _ in items):
                 raise PermissionError
             self.limit = QUOTA - sum(st.st_size for _, st in items)
-            if name.endswith(b".json"):
-                self.limit = min(self.limit, 1024**2)
-            self.cleanup()
-            fd = os.open(".incoming", os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                         0o600, dir_fd=self.fd)
-            self.stream = os.fdopen(fd, "wb", buffering=0)
+            self.remaining = self.limit
+            self.stream = self.create(".incoming")
         except Exception:
             os.close(self.fd)
             raise
 
-    def cleanup(self):
-        try:
-            os.unlink(".incoming", dir_fd=self.fd)
-        except FileNotFoundError:
-            pass
+    def create(self, temp):
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600, dir_fd=self.fd)
+        return os.fdopen(fd, "w+b", buffering=0)
+
+    def finish_archive(self):
+        if self.failed or not self.stream.tell():
+            raise PermissionError
+        self.size = self.stream.tell()
+        os.fsync(self.stream.fileno())
+        self.stream.close()
+
+    def begin_metadata(self, name):
+        self.meta = name
+        self.limit = min(META_LIMIT, self.remaining - self.size)
+        self.stream = self.create(".metadata")
 
     def write(self, packet):
         if self.failed:
@@ -218,18 +283,29 @@ class Upload:
 
     def commit(self):
         try:
-            if self.failed or not self.stream.tell():
+            if self.failed or self.meta is None:
                 raise PermissionError
+            self.stream.seek(0)
+            if metadata_target(self.meta, self.stream.read()) != (self.name, self.size):
+                raise ValueError("Archive name or size mismatch")
             os.fsync(self.stream.fileno())
             os.link(".incoming", self.name, src_dir_fd=self.fd,
                     dst_dir_fd=self.fd, follow_symlinks=False)
+            try:
+                os.link(".metadata", self.meta, src_dir_fd=self.fd,
+                        dst_dir_fd=self.fd, follow_symlinks=False)
+            except Exception:
+                os.unlink(self.name, dir_fd=self.fd)
+                raise
+            cleanup(self.fd)
+            os.fsync(self.fd)
         finally:
             self.close()
 
     def close(self):
         try:
             self.stream.close()
-            self.cleanup()
+            cleanup(self.fd)
         finally:
             os.close(self.fd)
 
